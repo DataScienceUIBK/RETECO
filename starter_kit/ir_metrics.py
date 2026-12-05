@@ -1,8 +1,9 @@
-"""RETECO official evaluation metrics (pure Python, no dependencies).
+"""RETECO metrics (pure Python, no dependencies).
 
 Implements the metrics used by both RETECO tracks:
 
-  * nDCG@k          -- official leaderboard metric (both tracks)
+  * nDCG@k          -- the leaderboard metric for binary qrels (same value as
+                       pytrec_eval ndcg_cut on a ranked list)
   * Temporal Precision@k (TP)   -- position-weighted precision of temporally relevant docs
   * Temporal Relevance@k (TR)   -- fraction of top-k judged temporally relevant
   * Temporal Coverage@k  (TC)   -- fraction of the query's required time periods covered
@@ -12,8 +13,8 @@ On the HIDDEN test, temporal relevance and period coverage are assigned by the
 LLM-as-judge (documented prompts + golden-case calibration + human spot-check).
 For the OFFLINE pilot scorer here, the gold relevance labels in `qrels` are used
 as the temporal-relevance oracle, and the per-query step files supply the set of
-required time periods (one step == one required period). This mirrors how the
-hidden-test scorer will consume judge labels, so the same code path is reused.
+required time periods (one step == one required period). These diagnostics are
+reported alongside the leaderboard, which ranks on nDCG@10 only.
 """
 from math import log2
 
