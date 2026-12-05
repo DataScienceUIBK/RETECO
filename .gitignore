@@ -5,3 +5,7 @@ Thumbs.db
 *.log
 __pycache__/
 
+
+# starter kit outputs
+starter_kit/runs_release/
+baselines_official/

@@ -264,10 +264,10 @@ for ln in open('reteco_data/track1_tempo/iota/qrels_dev.txt'):
     q,_,d,r = ln.split(); qrels.setdefault(q,{})[d] = int(r)
 run = {}
 for ln in open('my_run.trec'):
-    q,_,d,rank,score,_tag = ln.split(); run.setdefault(q,{})[d] = float(score)
+    q,_,d,rank,score,_tag = ln.split(); run.setdefault(q,{}).setdefault(d, float(score))
 ev = pytrec_eval.RelevanceEvaluator(qrels, {'ndcg_cut.10'})
 s = ev.evaluate(run)
-print('nDCG@10', sum(v['ndcg_cut_10'] for v in s.values())/len(s))
+print('nDCG@10', sum(v['ndcg_cut_10'] for v in s.values())/len(qrels))  # missing topics = 0
 "
 ```
 
