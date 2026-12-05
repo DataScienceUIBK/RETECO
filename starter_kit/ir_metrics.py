@@ -1,8 +1,8 @@
-"""RETECO official evaluation metrics (pure Python, no dependencies).
+"""RETECO approximate diagnostic metrics (pure Python, no dependencies).
 
 Implements the metrics used by both RETECO tracks:
 
-  * nDCG@k          -- official leaderboard metric (both tracks)
+  * nDCG@k          -- binary approximation of the leaderboard metric
   * Temporal Precision@k (TP)   -- position-weighted precision of temporally relevant docs
   * Temporal Relevance@k (TR)   -- fraction of top-k judged temporally relevant
   * Temporal Coverage@k  (TC)   -- fraction of the query's required time periods covered
@@ -13,7 +13,7 @@ LLM-as-judge (documented prompts + golden-case calibration + human spot-check).
 For the OFFLINE pilot scorer here, the gold relevance labels in `qrels` are used
 as the temporal-relevance oracle, and the per-query step files supply the set of
 required time periods (one step == one required period). This mirrors how the
-hidden-test scorer will consume judge labels, so the same code path is reused.
+intended test-time concepts, but is not the hidden-test scorer.
 """
 from math import log2
 

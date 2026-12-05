@@ -5,12 +5,13 @@ Validates a run file in TREC format:
 
     qid   Q0   docid   rank   score   tag
 
-Rules enforced (same as the CodaBench checker will use):
+Local checks (the final competition checker may differ):
   * exactly 6 whitespace-separated columns per non-empty line
-  * rank is a positive integer, score is a float
+  * rank is a positive integer, score is finite
   * ranks within a topic are unique
   * (warn) scores within a topic are non-increasing with rank
-  * (optional) --qrels restricts the valid topic ids and warns on unknown docids
+  * (warn) duplicate document IDs within a topic
+  * (optional) --qrels and --corpus warn on unknown topic and document IDs
 
 Exit code 0 = valid, 1 = errors found.
 
@@ -20,6 +21,7 @@ Usage:
 """
 import argparse
 import json
+import math
 import sys
 
 
@@ -51,7 +53,7 @@ def main():
     valid_docs = load_ids(args.corpus, args.doc_key) if args.corpus else None
 
     errors, warnings = [], []
-    per_topic_ranks, per_topic_last_score = {}, {}
+    per_topic_ranks, per_topic_scores, per_topic_docs = {}, {}, {}
     n = 0
     with open(args.run) as f:
         for lineno, raw in enumerate(f, 1):
@@ -71,6 +73,8 @@ def main():
                 errors.append(f"L{lineno}: rank must be a positive integer, got '{cols[3]}'")
             try:
                 score = float(score)
+                if not math.isfinite(score):
+                    raise ValueError
             except Exception:
                 errors.append(f"L{lineno}: score must be a float, got '{cols[4]}'")
                 continue
@@ -83,10 +87,19 @@ def main():
                 if rank in ranks:
                     errors.append(f"L{lineno}: duplicate rank {rank} in topic '{qid}'")
                 ranks.add(rank)
-            prev = per_topic_last_score.get(qid)
-            if prev is not None and score > prev + 1e-9:
+                per_topic_scores.setdefault(qid, []).append((rank, score, lineno))
+            docs = per_topic_docs.setdefault(qid, set())
+            if docid in docs:
+                warnings.append(f"L{lineno}: duplicate docid '{docid}' in topic '{qid}'")
+            docs.add(docid)
+
+    if not n:
+        errors.append("run file contains no results")
+    for qid, entries in per_topic_scores.items():
+        entries.sort()
+        for (_, previous, _), (_, score, lineno) in zip(entries, entries[1:]):
+            if score > previous + 1e-9:
                 warnings.append(f"L{lineno}: score increases with rank in topic '{qid}'")
-            per_topic_last_score[qid] = score
 
     print(f"lines: {n}  topics: {len(per_topic_ranks)}  "
           f"errors: {len(errors)}  warnings: {len(warnings)}")

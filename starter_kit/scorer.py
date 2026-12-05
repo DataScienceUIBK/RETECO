@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""RETECO official scorer (pure Python, no dependencies).
+"""RETECO approximate diagnostic scorer (pure Python, no dependencies).
 
-Scores a TREC run file against qrels and reports the official metric plus the
-track-specific diagnostics.
+Scores a single domain against qrels and reports approximate nDCG and
+track-specific diagnostics. Use score_runs.py for pytrec_eval and domain
+aggregation. This script cannot discard unknown IDs without a corpus.
 
 TRACK 1 (Temporal Grounded Retrieval):
     python scorer.py --track 1 --run run.txt --qrels qrels.txt [--steps steps.jsonl]
-    -> nDCG@10 (official) + TP@10, TR@10, TC@10, NDCG|FC@10
+    -> approximate nDCG@10 + TP@10, TR@10, TC@10, NDCG|FC@10
        (TC / NDCG|FC require --steps, which defines the required time periods.)
 
 TRACK 2 (Reasoning-Intensive Conversational Retrieval):
     python scorer.py --track 2 --run run.txt --qrels qrels.txt
-    -> nDCG@10 (official) overall, plus a breakdown by turn position (T1..T5+).
+    -> approximate nDCG@10 overall, plus a breakdown by turn position (T1..T5+).
 
 Run file:  qid  Q0  docid  rank  score  tag
 Qrels:     qid  0   docid  rel
@@ -47,7 +48,7 @@ def load_run(path):
     out = {}
     for qid, rows in ranked.items():
         rows.sort(key=lambda r: (r[0], -r[1]))
-        out[qid] = [d for _, _, d in rows]
+        out[qid] = list(dict.fromkeys(d for _, _, d in rows))
     return out
 
 
@@ -91,7 +92,7 @@ def main():
     gold = load_qrels(args.qrels)
     run = load_run(args.run)
     k = args.k
-    qids = [q for q in gold if q in run]
+    qids = list(gold)
 
     result = {"k": k, "num_topics": len(qids)}
 
@@ -99,7 +100,7 @@ def main():
         periods = load_steps(args.steps) if args.steps else {}
         ndcgs, tps, trs, tcs, fc_ndcgs = [], [], [], [], []
         for q in qids:
-            docs = run[q]
+            docs = run.get(q, [])
             nd = ndcg_at_k(docs, gold[q], k)
             ndcgs.append(nd)
             trs.append(temporal_relevance_at_k(docs, gold[q], k))
@@ -121,7 +122,7 @@ def main():
         by_turn = defaultdict(list)
         allnd = []
         for q in qids:
-            nd = ndcg_at_k(run[q], gold[q], k)
+            nd = ndcg_at_k(run.get(q, []), gold[q], k)
             allnd.append(nd)
             by_turn[turn_bucket(q)].append(nd)
         result["nDCG@%d" % k] = round(mean(allnd), 4)
@@ -135,7 +136,7 @@ def main():
         for key, val in result.items():
             if key in ("k", "num_topics"):
                 continue
-            marker = "  <-- OFFICIAL" if key == official else ""
+            marker = "  <-- approximate" if key == official else ""
             print(f"  {key:14s} {val}{marker}")
 
 

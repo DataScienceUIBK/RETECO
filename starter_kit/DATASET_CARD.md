@@ -254,25 +254,17 @@ resumes where it stopped.
 
 ### 4️⃣ Score your own run
 
-nDCG@10 via `pytrec_eval` is the official RETECO metric.
+nDCG@10 via `pytrec_eval` is the official RETECO metric. Put per-domain runs
+in the layout documented in the [starter kit](README.md), then run:
 
 ```bash
-python -c "
-import pytrec_eval, json
-qrels = {}
-for ln in open('reteco_data/track1_tempo/iota/qrels_dev.txt'):
-    q,_,d,r = ln.split(); qrels.setdefault(q,{})[d] = int(r)
-run = {}
-for ln in open('my_run.trec'):
-    q,_,d,rank,score,_tag = ln.split(); run.setdefault(q,{})[d] = float(score)
-ev = pytrec_eval.RelevanceEvaluator(qrels, {'ndcg_cut.10'})
-s = ev.evaluate(run)
-print('nDCG@10', sum(v['ndcg_cut_10'] for v in s.values())/len(s))
-"
+python score_runs.py --data ../reteco_data --runs ../my_runs \
+    --subtrack 1a --split dev
 ```
 
-A dependency-free starter baseline and scorer (`bm25_baseline.py`, `scorer.py`)
-are also in `starter_kit/` if you want to begin without installing a JDK.
+`score_runs.py` requires `pytrec_eval` but not a JDK. A dependency-free starter
+baseline and approximate diagnostic scorer (`bm25_baseline.py`, `scorer.py`)
+are also available.
 
 ---
 
