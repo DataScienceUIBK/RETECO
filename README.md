@@ -46,7 +46,8 @@ and **what the conversation has already established**.
 | **08 Aug 2026** | 📦 | **Sample data published** — a compact, human-inspected package showing the exact record and submission formats. [Inspect the samples](https://datascienceuibk.github.io/RETECO/samples.html). |
 
 > [!NOTE]
-> **Next up:** registration, the participant mailing list, and the competition
+> **Registration is open:** one [registration form](https://forms.gle/7sKTneQsWDrkcU6JA) per team.
+> **Next up:** the participant mailing list and the competition
 > platform. They will be announced here and on the
 > [participation guide](https://datascienceuibk.github.io/RETECO/participate.html).
 
@@ -59,9 +60,15 @@ and **what the conversation has already established**.
 pip install huggingface_hub
 hf download DataScience-UIBK/RETECO-SemEval2027 --repo-type dataset --local-dir reteco_data
 
-# 2 — get the baselines
+# 2 — get the baselines (the official baseline needs a Java 21 JDK for pyserini)
 git clone https://github.com/DataScienceUIBK/RETECO.git
-cd RETECO/starter_kit && pip install -r requirements.txt
+cd RETECO/starter_kit
+# optional: pyserini pulls in PyTorch; the CPU build is enough and saves ~4 GB
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+conda install -c conda-forge openjdk=21     # or any JDK 21
+export JAVA_HOME=$CONDA_PREFIX/lib/jvm      # the JDK's home folder
+export JVM_PATH=$JAVA_HOME/lib/server/libjvm.so
 
 # 3 — develop on train, then check yourself on dev
 python official_baseline.py --data ../../reteco_data --splits train

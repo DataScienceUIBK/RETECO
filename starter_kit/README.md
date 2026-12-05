@@ -7,6 +7,20 @@ Reference code for SemEval-2027 Task 1. Two levels:
 | **Official baseline** (`official_baseline.py`) | pyserini + JDK, gensim, pytrec_eval | Reproduces the published RETECO baseline numbers |
 | **Pure-Python starter** (`bm25_baseline.py` + `scorer.py`) | none | Zero-install starting point; approximate |
 
+The commands below assume the layout of the main README quick start: the data
+downloaded to `reteco_data/` and this repository cloned next to it, run from
+`RETECO/starter_kit/`. Both runners find `../../reteco_data` on their own;
+pass `--data` if your data lives elsewhere.
+
+```bash
+hf download DataScience-UIBK/RETECO-SemEval2027 --repo-type dataset --local-dir reteco_data
+git clone https://github.com/DataScienceUIBK/RETECO.git
+cd RETECO/starter_kit
+# optional: pyserini pulls in PyTorch; the CPU build is enough and saves ~4 GB
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+```
+
 ## Official baseline
 
 Retrieval is the verbatim `retrieval_bm25` from the two upstream benchmark
@@ -31,7 +45,7 @@ Query construction follows upstream exactly:
 ```bash
 export JAVA_HOME=/path/to/jdk
 export JVM_PATH=$JAVA_HOME/lib/server/libjvm.so
-python official_baseline.py --data ../reteco_data --out ../baselines_official \
+python official_baseline.py --data ../../reteco_data --out ../../baselines \
     --splits train dev
 # one domain only:
 python official_baseline.py --track1 iota --track2 drones --splits dev
@@ -49,8 +63,13 @@ tokenisation) and adds RETECO's temporal and turn-depth diagnostics, which are
 not part of the upstream retrieval metrics.
 
 ```bash
-python run_release.py --data ../reteco_data --split dev --track1 iota --track2 drones
+python run_release.py --data ../../reteco_data --split dev --track1 iota --track2 drones
 ```
+
+Its scores are **not** the reference numbers: without Lucene's stemming and
+stopword removal it lands well below the official baseline (e.g. drones 2a
+dev 0.07 vs 0.17). A full run over every domain takes about an hour; use
+`official_baseline.py` for numbers you want to compare with the published table.
 
 ## Building the release from upstream
 
@@ -77,3 +96,20 @@ mapped, Track 2 byte-identical.
 `format_checker.py` validates a submission before you send it. Run it on every
 run file — a submission that fails validation should never reach the
 competition platform.
+
+```bash
+python format_checker.py run.trec --qrels ../../reteco_data/track1_tempo/iota/qrels_dev.txt \
+    --corpus ../../reteco_data/track1_tempo/iota/documents.jsonl
+```
+
+## Scoring a run
+
+`scorer.py` applies the leaderboard rules: every topic in the qrels counts and
+a topic missing from the run scores zero, a repeated document id counts only at
+its first occurrence, and with `--corpus` unknown document ids are discarded.
+
+```bash
+python scorer.py --track 1 --run run.trec \
+    --qrels ../../reteco_data/track1_tempo/iota/qrels_dev.txt \
+    --steps ../../reteco_data/track1_tempo/iota/steps_dev.jsonl
+```
