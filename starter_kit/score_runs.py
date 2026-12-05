@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Score per-domain retrieval runs against a RETECO train/dev release.
 
-See README.md for the input layout, ranking policy and limitations.
+Applies the leaderboard rules: pytrec_eval nDCG@10 per topic, averaged over the
+topics of each domain, then over the domains. See README.md for the layout.
 """
 import argparse
 import json
@@ -56,50 +57,61 @@ def read_corpus_ids(path, key):
     return ids
 
 
-def read_run(path, topics, corpus):
-    """Sort by unique rank, then drop duplicates and unknown IDs.
+COUNT_KEYS = ("malformed_lines", "unknown_topics", "duplicate_documents",
+              "unknown_documents", "duplicate_ranks", "rank_score_disagreements")
 
-    Convert ranks to distinct scores for pytrec_eval so score ties and its own
-    tie-breaking cannot change the submitted ranking.
+
+def read_run(path, topics, corpus):
+    """Read a run file with the leaderboard's run-handling rules.
+
+    A line needs six columns and a finite score; other lines are skipped and
+    counted. Lines for topics outside the qrels are ignored. Within a topic a
+    document id counts only at its first occurrence in the file, and ids that
+    are not in the domain corpus are discarded. The submitted scores go to
+    pytrec_eval unchanged, so the order is score descending with ties broken by
+    document id descending, as in trec_eval. The rank column is not used for
+    ordering; duplicate ranks and ranks that disagree with the scores are only
+    counted, as warnings.
     """
-    rows = {}
-    counts = {"unknown_topics": 0, "unknown_documents": 0, "duplicate_documents": 0}
-    with path.open(encoding="utf-8") as f:
-        for line_no, line in enumerate(f, 1):
+    run, seen, ranked = {}, {}, {}
+    counts = dict.fromkeys(COUNT_KEYS, 0)
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
             if not line.strip():
                 continue
             parts = line.split()
             if len(parts) != 6:
-                raise ValueError(f"{path}:{line_no}: expected six run columns")
+                counts["malformed_lines"] += 1
+                continue
             qid, _, docid, rank, score, _ = parts
             try:
-                rank, score = int(rank), float(score)
+                score = float(score)
+                if not math.isfinite(score):
+                    raise ValueError
             except ValueError:
-                raise ValueError(f"{path}:{line_no}: invalid rank or score") from None
-            if rank <= 0 or not math.isfinite(score):
-                raise ValueError(f"{path}:{line_no}: rank must be positive and score finite")
-            rows.setdefault(qid, []).append((rank, line_no, docid))
-
-    run = {}
-    for qid, entries in rows.items():
-        ranks = [rank for rank, _, _ in entries]
-        if len(ranks) != len(set(ranks)):
-            raise ValueError(f"{path}: duplicate rank in topic {qid}")
-        if qid not in topics:
-            counts["unknown_topics"] += len(entries)
-            continue
-        seen, docs = set(), []
-        for _, _, docid in sorted(entries):
-            if docid in seen:
+                counts["malformed_lines"] += 1
+                continue
+            if qid not in topics:
+                counts["unknown_topics"] += 1
+                continue
+            try:
+                ranked.setdefault(qid, []).append((int(rank), score))
+            except ValueError:
+                pass
+            docs = seen.setdefault(qid, set())
+            if docid in docs:
                 counts["duplicate_documents"] += 1
                 continue
-            seen.add(docid)
+            docs.add(docid)
             if docid not in corpus:
                 counts["unknown_documents"] += 1
                 continue
-            docs.append(docid)
-        if docs:
-            run[qid] = {docid: float(len(docs) - i) for i, docid in enumerate(docs)}
+            run.setdefault(qid, {})[docid] = score
+    for entries in ranked.values():
+        counts["duplicate_ranks"] += len(entries) - len({r for r, _ in entries})
+        entries.sort()
+        counts["rank_score_disagreements"] += sum(
+            1 for (_, a), (_, b) in zip(entries, entries[1:]) if b > a)
     return run, counts
 
 
@@ -128,12 +140,14 @@ def score_release(data, runs, subtrack, split, domains, evaluator_class):
         raise ValueError(f"unknown run domains: {', '.join(unexpected)}")
     result = {"subtrack": subtrack, "split": split, "partial_domains": bool(domains),
               "scoring_policy": {
-                  "ranking": "ascending unique rank; scores do not determine ordering",
+                  "ranking": "score descending, ties by document id descending "
+                             "(pytrec_eval / trec_eval); the rank column is not used",
                   "topic_universe": "topics present in each domain's qrels",
                   "domain_universe": "selected domains, or all domain directories in the release",
                   "missing_topics_and_domains": "zero",
-                  "duplicate_documents": "keep first by rank",
+                  "duplicate_documents": "keep the first occurrence in the file",
                   "unknown_documents_and_topics": "discard",
+                  "malformed_lines": "skip (not six columns, or a score that is not a finite number)",
               },
               "per_domain": {}}
     found_run = False
@@ -147,7 +161,7 @@ def score_release(data, runs, subtrack, split, domains, evaluator_class):
             run, counts = read_run(path, qrels, corpus)
         else:
             run = {}
-            counts = {"unknown_topics": 0, "unknown_documents": 0, "duplicate_documents": 0}
+            counts = dict.fromkeys(COUNT_KEYS, 0)
         result["per_domain"][domain] = {
             "ndcg_cut_10": score_domain(qrels, run, evaluator_class),
             "topics": len(qrels), "topics_with_results": len(run),

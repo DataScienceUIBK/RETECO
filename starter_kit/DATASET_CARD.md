@@ -258,13 +258,15 @@ nDCG@10 via `pytrec_eval` is the official RETECO metric. Put per-domain runs
 in the layout documented in the [starter kit](README.md), then run:
 
 ```bash
-python score_runs.py --data ../reteco_data --runs ../my_runs \
+python score_runs.py --data ../../reteco_data --runs ../../baselines \
     --subtrack 1a --split dev
 ```
 
-`score_runs.py` requires `pytrec_eval` but not a JDK. A dependency-free starter
-baseline and approximate diagnostic scorer (`bm25_baseline.py`, `scorer.py`)
-are also available.
+`score_runs.py` applies the leaderboard rules (score order, missing topics
+count as zero, domains averaged equally) and needs `pytrec_eval` but no JDK.
+Point `--runs` at your own runs in the same layout. A dependency-free starter
+baseline and single-domain scorer with temporal diagnostics (`bm25_baseline.py`,
+`scorer.py`) are also in `starter_kit/`.
 
 ---
 

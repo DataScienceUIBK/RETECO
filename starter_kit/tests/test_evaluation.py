@@ -38,23 +38,28 @@ class EvaluationTests(unittest.TestCase):
     def runfile(self, name, content, track="track1_tempo", sub="1a"):
         return self.write(self.root / "runs" / track / name / f"run_{sub}_dev.trec", content)
 
-    def test_rank_order_unknown_and_duplicates(self):
+    def test_first_occurrence_unknown_ids_and_scores_kept(self):
         path = self.write(self.root / "run", (
             "q Q0 good 4 99 tag\nq Q0 good 2 1 tag\n"
             "q Q0 missing 1 100 tag\nq Q0 other 3 1 tag\n"
             "unknown Q0 good 1 1 tag\n"))
         run, counts = score_runs.read_run(path, {"q"}, {"good", "other"})
-        self.assertEqual(list(run["q"]), ["good", "other"])
-        self.assertEqual(counts, {"unknown_topics": 1, "unknown_documents": 1,
-                                  "duplicate_documents": 1})
+        # first occurrence in the file wins (score 99, not the later rank-2 line)
+        self.assertEqual(run, {"q": {"good": 99.0, "other": 1.0}})
+        self.assertEqual(counts["unknown_topics"], 1)
+        self.assertEqual(counts["unknown_documents"], 1)
+        self.assertEqual(counts["duplicate_documents"], 1)
+        # rank 4 has a higher score than rank 3
+        self.assertEqual(counts["rank_score_disagreements"], 1)
 
-    def test_invalid_runs(self):
-        for line in ("q Q0 x 1 nan tag\n", "q Q0 x 0 1 tag\n",
-                     "q Q0 x 1 1 tag\nq Q0 y 1 0 tag\n", "bad\n"):
-            with self.subTest(line=line):
-                path = self.write(self.root / "run", line)
-                with self.assertRaises(ValueError):
-                    score_runs.read_run(path, {"q"}, {"x"})
+    def test_malformed_lines_skipped_and_ranks_only_warn(self):
+        path = self.write(self.root / "run", (
+            "q Q0 a 1 nan tag\nq Q0 b 1 inf tag\nbad\nq Q0 c 1 notanumber tag\n"
+            "q Q0 x 1 1 tag\nq Q0 y 1 0 tag\nq Q0 z 0 3 tag\nq Q0 w r 2 tag\n"))
+        run, counts = score_runs.read_run(path, {"q"}, {"a", "b", "c", "x", "y", "z", "w"})
+        self.assertEqual(run, {"q": {"x": 1.0, "y": 0.0, "z": 3.0, "w": 2.0}})
+        self.assertEqual(counts["malformed_lines"], 4)
+        self.assertEqual(counts["duplicate_ranks"], 1)
 
     def test_qrels_validation(self):
         for qrels in ("", "q 0 d nope\n", "q 0 d -1\n", "q 0 d 1\nq 0 d 0\n"):
@@ -62,7 +67,7 @@ class EvaluationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     score_runs.read_qrels(self.write(self.root / "qrels", qrels))
 
-    def test_approximate_scorer_missing_topics_and_duplicates(self):
+    def test_scorer_missing_topics_and_duplicates(self):
         qrels = self.write(self.root / "qrels", "q1 0 good 1\nq2 0 good 1\n")
         run = self.write(self.root / "run", "q1 Q0 good 1 2 tag\nq1 Q0 good 2 1 tag\n")
         cmd = [sys.executable, str(Path(scorer.__file__)), "--track", "2",
@@ -111,19 +116,21 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(partial["macro_ndcg_cut_10"], 0.5)
 
     @unittest.skipUnless(pytrec_eval, "pytrec_eval not installed")
-    def test_pytrec_graded_ndcg_and_rank_ties(self):
+    def test_score_column_orders_and_ties_ignore_rank(self):
         self.domain("a", "q 0 good 2\nq 0 other 1\n")
-        self.runfile("a", "q Q0 other 2 10 tag\nq Q0 good 1 10 tag\n")
-        result = score_runs.score_release(self.root / "data", self.root / "runs",
-                                          "1a", "dev", None,
-                                          pytrec_eval.RelevanceEvaluator)
-        self.assertAlmostEqual(result["macro_ndcg_cut_10"], 1.0)
-        self.runfile("a", "q Q0 other 1 10 tag\nq Q0 good 2 10 tag\n")
-        result = score_runs.score_release(self.root / "data", self.root / "runs",
-                                          "1a", "dev", None,
-                                          pytrec_eval.RelevanceEvaluator)
-        self.assertAlmostEqual(result["macro_ndcg_cut_10"],
-                               (1 + 2 / math.log2(3)) / (2 + 1 / math.log2(3)))
+        score = lambda: score_runs.score_release(
+            self.root / "data", self.root / "runs", "1a", "dev", None,
+            pytrec_eval.RelevanceEvaluator)["macro_ndcg_cut_10"]
+        # scores decide the order even when the ranks say otherwise
+        self.runfile("a", "q Q0 other 1 1 tag\nq Q0 good 2 5 tag\n")
+        self.assertAlmostEqual(score(), 1.0)
+        # tied scores: document id descending ("other" before "good"), whatever the ranks
+        tied = (1 + 2 / math.log2(3)) / (2 + 1 / math.log2(3))
+        for content in ("q Q0 other 2 10 tag\nq Q0 good 1 10 tag\n",
+                        "q Q0 other 1 10 tag\nq Q0 good 2 10 tag\n"):
+            with self.subTest(content=content):
+                self.runfile("a", content)
+                self.assertAlmostEqual(score(), tied)
 
     @unittest.skipUnless(pytrec_eval, "pytrec_eval not installed")
     def test_cleaned_run_matches_direct_pytrec_eval(self):
@@ -135,7 +142,7 @@ class EvaluationTests(unittest.TestCase):
                                           pytrec_eval.RelevanceEvaluator)
         expected = pytrec_eval.RelevanceEvaluator(
             {"q": {"good": 1, "other": 0}}, {"ndcg_cut.10"}
-        ).evaluate({"q": {"other": 2.0, "good": 1.0}})["q"]["ndcg_cut_10"]
+        ).evaluate({"q": {"other": 8.0, "good": 6.0}})["q"]["ndcg_cut_10"]
         domain = result["per_domain"]["a"]
         self.assertAlmostEqual(domain["ndcg_cut_10"], expected)
         self.assertEqual(domain["unknown_documents"], 1)
@@ -156,6 +163,38 @@ class EvaluationTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     score_runs.score_domain(qrels, run, pytrec_eval.RelevanceEvaluator),
                     expected)
+
+    @unittest.skipUnless(pytrec_eval, "pytrec_eval not installed")
+    def test_random_tied_runs_match_pytrec_and_scorer(self):
+        # tied scores, shuffled ranks, repeats and unknown ids: score_runs, direct
+        # pytrec_eval on the cleaned run, and the pure-Python scorer.py all agree
+        rng = random.Random(7)
+        corpus = {f"d{i:02d}" for i in range(30)}
+        for case in range(40):
+            qrels = {f"q{t}": {d: 1 for d in rng.sample(sorted(corpus), rng.randint(1, 4))}
+                     for t in range(3)}
+            lines, clean = [], {}
+            for qid in ("q0", "q1"):           # q2 is missing from the run
+                ranks = list(range(1, 21))
+                rng.shuffle(ranks)
+                for rank in ranks:
+                    doc = rng.choice(sorted(corpus) + ["unknown"])
+                    score = float(rng.randint(0, 4))
+                    lines.append(f"{qid} Q0 {doc} {rank} {score} tag\n")
+                    if doc != "unknown":
+                        clean.setdefault(qid, {}).setdefault(doc, score)
+            path = self.write(self.root / "run", "".join(lines))
+            run, _ = score_runs.read_run(path, qrels, corpus)
+            self.assertEqual(run, clean)
+            got = score_runs.score_domain(qrels, run, pytrec_eval.RelevanceEvaluator)
+            per = pytrec_eval.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(clean)
+            expected = sum(per.get(q, {}).get("ndcg_cut_10", 0.0) for q in qrels) / 3
+            ranked = scorer.load_run(str(path), corpus)
+            pure = sum(scorer.ndcg_at_k(ranked.get(q, []), set(qrels[q]), 10)
+                       for q in qrels) / 3
+            with self.subTest(case=case):
+                self.assertAlmostEqual(got, expected)
+                self.assertAlmostEqual(pure, expected)
 
     @unittest.skipUnless(pytrec_eval, "pytrec_eval not installed")
     def test_sample_data_cli_smoke(self):

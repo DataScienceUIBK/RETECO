@@ -5,10 +5,11 @@ pyarrow>=15
 huggingface_hub>=0.24
 
 # Official baseline + official scoring (mirrors the upstream TEMPO/RECOR setup):
-#   pytrec_eval  - the metric implementation both benchmark repos use
+#   pytrec-eval-terrier - prebuilt wheels of pytrec_eval (same `import pytrec_eval`,
+#                  identical scores); the metric implementation both benchmark repos use
 #   gensim       - LuceneBM25Model (k1=0.9, b=0.4)
 #   pyserini     - the Lucene analyzer used for tokenisation; needs a JDK (21 works)
-pytrec_eval>=0.5
+pytrec-eval-terrier>=0.5.6
 gensim>=4.4
 pyserini>=2.4
 tqdm

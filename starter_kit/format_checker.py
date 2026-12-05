@@ -27,7 +27,7 @@ import sys
 
 def load_ids(path, key):
     ids = set()
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -46,7 +46,7 @@ def main():
     valid_topics = None
     if args.qrels:
         valid_topics = set()
-        with open(args.qrels) as f:
+        with open(args.qrels, encoding="utf-8") as f:
             for ln in f:
                 if ln.strip():
                     valid_topics.add(ln.split()[0])
@@ -55,7 +55,7 @@ def main():
     errors, warnings = [], []
     per_topic_ranks, per_topic_scores, per_topic_docs = {}, {}, {}
     n = 0
-    with open(args.run) as f:
+    with open(args.run, encoding="utf-8") as f:
         for lineno, raw in enumerate(f, 1):
             line = raw.strip()
             if not line:

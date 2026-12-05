@@ -183,12 +183,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--old", required=True)
     ap.add_argument("--new", required=True)
+    ap.add_argument("--workers", type=int, default=4,
+                    help="parallel domains; each loads two full corpora (history ~6 GB)")
     args = ap.parse_args()
     t_old = os.path.join(args.old, "track1_tempo")
     t_new = os.path.join(args.new, "track1_tempo")
     doms = sorted(os.listdir(t_old))
     ok = sorted(os.listdir(t_new)) == doms
-    with ProcessPoolExecutor(13) as ex:
+    with ProcessPoolExecutor(args.workers) as ex:
         for dom, a, b, g, errs in ex.map(check_domain, [(t_old, t_new, d) for d in doms]):
             status = "OK" if not errs else "FAIL"
             print(f"{status:4} {dom:10} docs {a:>7} -> {b:>7}  gold pairs checked {g:>5}")
