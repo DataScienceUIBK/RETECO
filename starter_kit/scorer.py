@@ -15,6 +15,13 @@ TRACK 2 (Reasoning-Intensive Conversational Retrieval):
 
 Run file:  qid  Q0  docid  rank  score  tag
 Qrels:     qid  0   docid  rel
+
+Partial runs are scored as the leaderboard scores them: every topic in the
+qrels counts, and a topic missing from the run scores zero. Within a topic a
+document id counts only at its first occurrence in the file. The order is read
+from the score column (descending, ties by document id descending), as
+pytrec_eval / trec_eval do; the rank column is not used. With --corpus,
+document ids that are not in the corpus are discarded before scoring.
 """
 import argparse
 import json
@@ -26,7 +33,7 @@ from ir_metrics import (ndcg_at_k, temporal_precision_at_k,
 
 def load_qrels(path):
     gold = defaultdict(set)
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for ln in f:
             if not ln.strip():
                 continue
@@ -36,9 +43,9 @@ def load_qrels(path):
     return gold
 
 
-def load_run(path):
+def load_run(path, valid_docs=None):
     ranked = defaultdict(list)  # qid -> [(rank, score, docid)]
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for ln in f:
             if not ln.strip():
                 continue
@@ -46,9 +53,25 @@ def load_run(path):
             ranked[qid].append((int(rank), float(score), docid))
     out = {}
     for qid, rows in ranked.items():
-        rows.sort(key=lambda r: (r[0], -r[1]))
-        out[qid] = [d for _, _, d in rows]
+        first = {}                  # file order: a document id counts at its first occurrence only
+        for _, score, d in rows:
+            if d not in first and (valid_docs is None or d in valid_docs):
+                first[d] = score
+        # trec_eval / pytrec_eval order: score descending, ties by document id descending
+        order = sorted(first.items(), key=lambda x: x[0], reverse=True)
+        order.sort(key=lambda x: -x[1])
+        out[qid] = [d for d, _ in order]
     return out
+
+
+def load_doc_ids(path):
+    ids = set()
+    with open(path, encoding="utf-8") as f:
+        for ln in f:
+            if ln.strip():
+                d = json.loads(ln)
+                ids.add(d["id"] if "id" in d else d["doc_id"])
+    return ids
 
 
 def load_steps(path):
@@ -57,7 +80,7 @@ def load_steps(path):
     steps_*.jsonl holds one record per query with its steps nested beneath it.
     """
     periods = defaultdict(list)
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for ln in f:
             if not ln.strip():
                 continue
@@ -84,22 +107,24 @@ def main():
     ap.add_argument("--run", required=True)
     ap.add_argument("--qrels", required=True)
     ap.add_argument("--steps", help="Track 1: steps.jsonl defining required periods")
+    ap.add_argument("--corpus", help="documents.jsonl; ids not in it are discarded")
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--json", action="store_true", help="emit JSON instead of text")
     args = ap.parse_args()
 
     gold = load_qrels(args.qrels)
-    run = load_run(args.run)
+    run = load_run(args.run, load_doc_ids(args.corpus) if args.corpus else None)
     k = args.k
-    qids = [q for q in gold if q in run]
+    qids = list(gold)                       # every judged topic counts
+    missing = [q for q in qids if q not in run]
 
-    result = {"k": k, "num_topics": len(qids)}
+    result = {"k": k, "num_topics": len(qids), "missing_topics": len(missing)}
 
     if args.track == 1:
         periods = load_steps(args.steps) if args.steps else {}
         ndcgs, tps, trs, tcs, fc_ndcgs = [], [], [], [], []
         for q in qids:
-            docs = run[q]
+            docs = run.get(q, [])
             nd = ndcg_at_k(docs, gold[q], k)
             ndcgs.append(nd)
             trs.append(temporal_relevance_at_k(docs, gold[q], k))
@@ -121,7 +146,7 @@ def main():
         by_turn = defaultdict(list)
         allnd = []
         for q in qids:
-            nd = ndcg_at_k(run[q], gold[q], k)
+            nd = ndcg_at_k(run.get(q, []), gold[q], k)
             allnd.append(nd)
             by_turn[turn_bucket(q)].append(nd)
         result["nDCG@%d" % k] = round(mean(allnd), 4)
@@ -132,8 +157,11 @@ def main():
         print(json.dumps(result, indent=2))
     else:
         print(f"# RETECO Track {args.track} -- {result['num_topics']} topics scored")
+        if missing:
+            print(f"  WARNING: {len(missing)} topic(s) missing from the run score 0, "
+                  f"e.g. {missing[0]}")
         for key, val in result.items():
-            if key in ("k", "num_topics"):
+            if key in ("k", "num_topics", "missing_topics"):
                 continue
             marker = "  <-- OFFICIAL" if key == official else ""
             print(f"  {key:14s} {val}{marker}")
