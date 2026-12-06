@@ -19,7 +19,9 @@ nothing about the scores, only the wall clock.
 
 Usage:
     JAVA_HOME=... JVM_PATH=... python official_baseline.py \
-        --data ../reteco_data --out ../baselines_official --splits train dev
+        --data ../../reteco_data --out ../../baselines --splits train dev
+
+--data defaults to a reteco_data folder next to the repository.
 """
 import argparse
 import hashlib
@@ -27,6 +29,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import sys
 import tempfile
 from collections import defaultdict
 
@@ -52,7 +55,7 @@ def object_hash(value):
 def cache_environment():
     """Changes to implementation or dependency versions invalidate all jobs."""
     versions = {}
-    for package in ("pytrec_eval", "pyserini", "gensim", "numpy", "scipy"):
+    for package in ("pytrec_eval", "pytrec-eval-terrier", "pyserini", "gensim", "numpy", "scipy"):
         try:
             versions[package] = importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError:
@@ -145,9 +148,19 @@ def calculate_retrieval_metrics(results, qrels, k_values=K_VALUES):
 # ---------------------------------------------------------------------------
 # Upstream retrieval (retrieval_bm25), split so the index is built once.
 # ---------------------------------------------------------------------------
+JDK_HELP = """official_baseline.py needs a Java 21 JDK for pyserini's Lucene analyzer ({err}).
+Install one, e.g.  conda install -c conda-forge openjdk=21  (or apt install openjdk-21-jdk), then
+  export JAVA_HOME=/path/to/jdk
+  export JVM_PATH=$JAVA_HOME/lib/server/libjvm.so
+No Java? run_release.py is a dependency-free starter (lower scores, not the reference numbers)."""
+
+
 class OfficialBM25:
     def __init__(self, documents, doc_ids):
-        from pyserini import analysis
+        try:
+            from pyserini import analysis
+        except Exception as e:  # pyjnius raises a bare Exception when no JDK is found
+            sys.exit(JDK_HELP.format(err=e))
         from gensim.corpora import Dictionary
         from gensim.models import LuceneBM25Model
         from gensim.similarities import SparseMatrixSimilarity
@@ -254,10 +267,37 @@ def restrict_to_corpus(gt, corpus_ids):
 
 
 # --------------------------------------------------------------------- main --
+
+def find_data(explicit, here):
+    """Return the release folder: --data if given, else the first reteco_data
+    found next to the repository (README quick start) or inside it."""
+    cands = [explicit] if explicit else [
+        os.path.join(here, "..", "..", "reteco_data"),
+        os.path.join(here, "..", "reteco_data"),
+        "reteco_data",
+    ]
+    for c in cands:
+        if os.path.isdir(os.path.join(c, "track1_tempo")):
+            return os.path.abspath(c)
+    sys.exit("RETECO data not found in: " + ", ".join(os.path.abspath(c) for c in cands)
+             + "\nDownload it with\n  hf download DataScience-UIBK/RETECO-SemEval2027"
+             " --repo-type dataset --local-dir reteco_data\nand pass --data <that folder>.")
+
+
+def check_domains(root, wanted):
+    have = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+    if wanted is None:
+        return have
+    bad = [d for d in wanted if d not in have]
+    if bad:
+        sys.exit(f"unknown domain(s) {bad} in {root}; available: {' '.join(have)}")
+    return wanted
+
+
 def main():
     ap = argparse.ArgumentParser()
     here = os.path.dirname(os.path.abspath(__file__))
-    ap.add_argument("--data", default=os.path.join(here, "..", "reteco_data"))
+    ap.add_argument("--data", help="release folder (default: reteco_data next to the repo)")
     ap.add_argument("--out", default=os.path.join(here, "..", "baselines_official"))
     ap.add_argument("--splits", nargs="+", choices=["train", "dev"],
                     default=["train", "dev"])
@@ -265,18 +305,18 @@ def main():
     ap.add_argument("--track2", nargs="*")
     args = ap.parse_args()
 
-    data, out = os.path.abspath(args.data), os.path.abspath(args.out)
+    data, out = find_data(args.data, here), os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     results = defaultdict(lambda: defaultdict(dict))
     environment = cache_environment()
 
     jobs = []
     t1 = os.path.join(data, "track1_tempo")
-    for dom in (args.track1 if args.track1 is not None else sorted(os.listdir(t1))):
+    for dom in check_domains(t1, args.track1):
         jobs.append(("track1_tempo", dom, os.path.join(t1, dom), "id",
                      {"1a": topics_1a, "1b": topics_1b}))
     t2 = os.path.join(data, "track2_recor")
-    for dom in (args.track2 if args.track2 is not None else sorted(os.listdir(t2))):
+    for dom in check_domains(t2, args.track2):
         jobs.append(("track2_recor", dom, os.path.join(t2, dom), "doc_id",
                      {"2a": topics_2a, "2a_hist": topics_2a_hist}))
 

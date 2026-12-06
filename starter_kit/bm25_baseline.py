@@ -22,7 +22,7 @@ from bm25 import BM25
 
 
 def read_jsonl(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return [json.loads(ln) for ln in f if ln.strip()]
 
 
@@ -32,7 +32,7 @@ def load_corpus(path, key):
 
 
 def write_run(out, rows, tag="bm25"):
-    with open(out, "w") as f:
+    with open(out, "w", encoding="utf-8") as f:
         for qid, ranked in rows:
             for rank, (docid, score) in enumerate(ranked, 1):
                 f.write(f"{qid}\tQ0\t{docid}\t{rank}\t{score:.6f}\t{tag}\n")
@@ -50,7 +50,8 @@ def track1_queries(path, level):
 
 
 def track2_queries(path, strategy):
-    bench = json.load(open(path))
+    with open(path, encoding="utf-8") as f:
+        bench = json.load(f)
     conv = [bench] if isinstance(bench, dict) else bench
     out = []
     for c in conv:

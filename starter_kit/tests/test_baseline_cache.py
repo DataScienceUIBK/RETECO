@@ -48,6 +48,7 @@ class CacheTests(unittest.TestCase):
         self.data = self.root / "data"
         self.domain = self.data / "track1_tempo" / "iota"
         self.domain.mkdir(parents=True)
+        (self.data / "track2_recor").mkdir()
         self.out = self.root / "out"
         self.write("documents.jsonl", {"id": "d1", "content": "text"})
         for split in ("train", "dev"):
