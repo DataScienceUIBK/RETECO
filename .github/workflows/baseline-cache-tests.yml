@@ -1,0 +1,23 @@
+name: Baseline cache tests
+
+on:
+  push:
+    paths:
+      - "starter_kit/official_baseline.py"
+      - "starter_kit/tests/test_baseline_cache.py"
+      - ".github/workflows/baseline-cache-tests.yml"
+  pull_request:
+    paths:
+      - "starter_kit/official_baseline.py"
+      - "starter_kit/tests/test_baseline_cache.py"
+      - ".github/workflows/baseline-cache-tests.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m unittest discover -s starter_kit/tests -p 'test_baseline_cache.py' -v
