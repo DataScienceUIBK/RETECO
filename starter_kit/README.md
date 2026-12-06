@@ -52,10 +52,27 @@ python official_baseline.py --data ../../reteco_data --out ../../baselines \
 python official_baseline.py --track1 iota --track2 drones --splits dev
 ```
 
-Per-domain `results.json` is cached, so the run is resumable. The corpus is
-analysed and indexed once per domain and reused across splits — the only
-deviation from upstream's per-invocation flow, and it changes wall clock only,
-not scores.
+Results are cached per domain, sub-track and split. Running train and then dev
+reuses train and computes dev; each completed job is checkpointed so interrupted
+runs can resume. `results.json` retains its existing metrics format, while
+`cache_metadata.json` records fingerprints of the corpus, task file, script,
+Python and relevant dependency versions, Java environment paths, metrics and run
+file. Missing, modified, incompatible or legacy cache entries are recomputed.
+File contents are hashed, so checking a large corpus has an I/O cost. Old run
+files for invalidated but unrequested jobs are left on disk and should not be
+used until recomputed. Java itself is not fingerprinted; rerun with a fresh
+output directory after changing the JDK in place or otherwise changing the
+runtime without changing the recorded paths or package versions.
+
+The corpus is analysed and indexed once per domain when work is needed and
+reused across splits — the only deviation from upstream's per-invocation flow,
+and it changes wall clock only, not scores.
+
+Cache regression tests use a mock retriever and need no JDK:
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Pure-Python starter
 

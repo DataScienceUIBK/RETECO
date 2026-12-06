@@ -24,15 +24,84 @@ Usage:
 --data defaults to a reteco_data folder next to the repository.
 """
 import argparse
+import hashlib
+import importlib.metadata
 import json
 import os
+import platform
 import sys
+import tempfile
 from collections import defaultdict
 
 import pytrec_eval
 from tqdm import tqdm
 
 K_VALUES = [1, 5, 10, 25, 50, 100]
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def object_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def cache_environment():
+    """Changes to implementation or dependency versions invalidate all jobs."""
+    versions = {}
+    for package in ("pytrec_eval", "pytrec-eval-terrier", "pyserini", "gensim", "numpy", "scipy"):
+        try:
+            versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            versions[package] = None
+    return {"script": file_hash(__file__), "python": platform.python_version(),
+            "packages": versions, "java_home": os.environ.get("JAVA_HOME"),
+            "jvm_path": os.environ.get("JVM_PATH")}
+
+
+def atomic_write(path, write):
+    """Replace a file only after its complete contents have been written."""
+    directory = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(prefix=".reteco-", dir=directory, text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            write(f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def read_cache(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = json.load(f)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def task_path(ddir, sub, split):
+    prefix = {"1a": "examples", "1b": "steps", "2a": "benchmark",
+              "2a_hist": "benchmark"}[sub]
+    ext = "json" if prefix == "benchmark" else "jsonl"
+    return os.path.join(ddir, f"{prefix}_{split}.{ext}")
+
+
+def job_fingerprint(ddir, sub, split, environment, hashes):
+    paths = (os.path.join(ddir, "documents.jsonl"), task_path(ddir, sub, split))
+    for path in paths:
+        if path not in hashes:
+            hashes[path] = file_hash(path)
+    return object_hash({"environment": environment,
+                        "inputs": [hashes[path] for path in paths],
+                        "subtrack": sub, "split": split})
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +225,8 @@ def topics_1b(domain_dir, split):
 
 def _recor_topics(domain_dir, split, append_history):
     """RECOR/experiments/retrieval/ablation_eval.py query construction."""
-    convs = json.load(open(os.path.join(domain_dir, f"benchmark_{split}.json"),
-                           encoding="utf-8"))
+    with open(os.path.join(domain_dir, f"benchmark_{split}.json"), encoding="utf-8") as f:
+        convs = json.load(f)
     queries, ids, gt = [], [], {}
     for c in convs:
         for t in c["turns"]:
@@ -230,7 +299,8 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap.add_argument("--data", help="release folder (default: reteco_data next to the repo)")
     ap.add_argument("--out", default=os.path.join(here, "..", "baselines_official"))
-    ap.add_argument("--splits", nargs="+", default=["train", "dev"])
+    ap.add_argument("--splits", nargs="+", choices=["train", "dev"],
+                    default=["train", "dev"])
     ap.add_argument("--track1", nargs="*")
     ap.add_argument("--track2", nargs="*")
     args = ap.parse_args()
@@ -238,6 +308,7 @@ def main():
     data, out = find_data(args.data, here), os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     results = defaultdict(lambda: defaultdict(dict))
+    environment = cache_environment()
 
     jobs = []
     t1 = os.path.join(data, "track1_tempo")
@@ -251,22 +322,44 @@ def main():
 
     for track, dom, ddir, corpus_key, subtracks in jobs:
         cache = os.path.join(out, track, dom, "results.json")
-        if os.path.isfile(cache):
-            results[track][dom] = json.load(open(cache))
-            print(f"[cached] {track}/{dom}", flush=True)
-            continue
+        metadata_path = os.path.join(out, track, dom, "cache_metadata.json")
         os.makedirs(os.path.dirname(cache), exist_ok=True)
 
-        print(f"\n=== {track}/{dom} ===", flush=True)
-        doc_ids, documents = load_corpus(os.path.join(ddir, "documents.jsonl"),
-                                         corpus_key)
-        corpus_ids = set(doc_ids)
-        print(f"  indexing {len(documents)} documents", flush=True)
-        bm25 = OfficialBM25(documents, doc_ids)
-
-        entry = {}
+        old_entry, old_meta = read_cache(cache), read_cache(metadata_path)
+        entry, metadata, hashes = {}, {}, {}
+        # Validate every previously cached job, including unrequested splits, so
+        # summary.json cannot silently mix results from different inputs.
         for sub, loader in subtracks.items():
-            for split in args.splits:
+            for split in ("train", "dev"):
+                key = f"{sub}_{split}"
+                run_path = os.path.join(out, track, dom, f"run_{key}.trec")
+                meta = old_meta.get(key)
+                if key not in old_entry or not isinstance(meta, dict):
+                    continue
+                try:
+                    fingerprint = job_fingerprint(ddir, sub, split, environment, hashes)
+                    valid = (meta.get("fingerprint") == fingerprint
+                             and meta.get("run_hash") == file_hash(run_path)
+                             and meta.get("metrics_hash") == object_hash(old_entry[key]))
+                except OSError:
+                    valid = False
+                if valid:
+                    entry[key], metadata[key] = old_entry[key], meta
+
+        invalidated = sorted(set(old_entry) - set(entry))
+        if invalidated:
+            print(f"  [cache invalidated] {track}/{dom}: {', '.join(invalidated)}; "
+                  "old run files are left in place until recomputed", flush=True)
+        pending = [(sub, split, loader) for sub, loader in subtracks.items()
+                   for split in dict.fromkeys(args.splits) if f"{sub}_{split}" not in entry]
+        if pending:
+            print(f"\n=== {track}/{dom} ===", flush=True)
+            doc_ids, documents = load_corpus(os.path.join(ddir, "documents.jsonl"),
+                                             corpus_key)
+            corpus_ids = set(doc_ids)
+            print(f"  indexing {len(documents)} documents", flush=True)
+            bm25 = OfficialBM25(documents, doc_ids)
+            for sub, split, loader in pending:
                 queries, qids, gt = loader(ddir, split)
                 if not qids:
                     continue
@@ -274,18 +367,31 @@ def main():
                 scores = bm25.search(queries, qids, desc=f"  {sub}/{split}")
                 scores = {q: v for q, v in scores.items() if q in gt}
                 m = calculate_retrieval_metrics(scores, gt)
-                entry[f"{sub}_{split}"] = m
-                run_path = os.path.join(out, track, dom, f"run_{sub}_{split}.trec")
-                with open(run_path, "w") as f:
+                key = f"{sub}_{split}"
+                run_path = os.path.join(out, track, dom, f"run_{key}.trec")
+
+                def write_run(f):
                     for qid, docs in scores.items():
                         for rank, (d, s) in enumerate(
                                 sorted(docs.items(), key=lambda x: -x[1])[:100], 1):
                             f.write(f"{qid}\tQ0\t{d}\t{rank}\t{s:.6f}\tbm25\n")
+                atomic_write(run_path, write_run)
+                entry[key] = m
+                metadata[key] = {
+                    "fingerprint": job_fingerprint(ddir, sub, split, environment, hashes),
+                    "run_hash": file_hash(run_path),
+                    "metrics_hash": object_hash(m),
+                }
+                # Checkpoint each finished job, not just the whole domain.
+                atomic_write(cache, lambda f: json.dump(entry, f, indent=2))
+                atomic_write(metadata_path, lambda f: json.dump(metadata, f, indent=2))
                 print(f"  {sub}/{split:<5} nDCG@10 {m['NDCG@10']:.4f}  "
                       f"({m['num_topics']} topics)", flush=True)
-
-        with open(cache, "w") as f:
-            json.dump(entry, f, indent=2)
+        else:
+            print(f"[cached] {track}/{dom}", flush=True)
+        # Also remove stale entries if no requested job needed recomputing.
+        atomic_write(cache, lambda f: json.dump(entry, f, indent=2))
+        atomic_write(metadata_path, lambda f: json.dump(metadata, f, indent=2))
         results[track][dom] = entry
 
     # ---- aggregate: macro-average over domains, as upstream run.py does ----
